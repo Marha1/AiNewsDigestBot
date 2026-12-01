@@ -1,3 +1,4 @@
+using System.Globalization;
 using AiNewsDigestBot.Host.Features.Search;
 using AiNewsDigestBot.Host.Shared.Data.Entity;
 using AiNewsDigestBot.Host.Shared.Services;
@@ -12,12 +13,15 @@ public class SettingsHandler
     private readonly ITelegramBotClient _bot;
     private readonly SettingsStateService _settingsState;
     private readonly UserService _userService;
+    private readonly ILogger<SettingsHandler> _logger;
 
-    public SettingsHandler(ITelegramBotClient bot, UserService userService, SettingsStateService settingsState)
+    public SettingsHandler(ITelegramBotClient bot, UserService userService, SettingsStateService settingsState,
+        ILogger<SettingsHandler>? logger)
     {
         _bot = bot;
         _userService = userService;
         _settingsState = settingsState;
+        _logger = logger;
     }
 
     public async Task HandleAsync(long chatId, CancelHandler cancelHandler)
@@ -94,15 +98,21 @@ public class SettingsHandler
             case "settings_enable":
             case "settings_disable":
                 var user = await _userService.GetUserWithSettingsAsync(chatId);
-                if (user?.Settings != null)
-                {
-                    user.Settings.IsEnabled = data == "settings_enable";
-                    await _userService.UpdateUserAsync(user);
 
-                    var status = user.Settings.IsEnabled ? "включена" : "отключена";
-                    await _bot.SendMessage(chatId, $"✅ Рассылка {status}");
-                    await SendKeyboardAsync(chatId, user.Settings);
+                if (user?.Settings is null)
+                {
+                    _logger.LogWarning("Settings not found for chat {ChatId} (user exists: {UserExists})",
+                        chatId, user is not null);
+                    await _bot.SendMessage(chatId, "❌ Не нашёл ваши настройки. Отправьте /start и попробуйте снова");
+                    return;
                 }
+
+                user.Settings.IsEnabled = data == "settings_enable";
+                await _userService.UpdateUserAsync(user);
+
+                var status = user.Settings.IsEnabled ? "включена" : "отключена";
+                await _bot.SendMessage(chatId, $"✅ Рассылка {status}");
+                await SendKeyboardAsync(chatId, user.Settings);
 
                 break;
         }
@@ -111,12 +121,7 @@ public class SettingsHandler
     public async Task HandleTimeInputAsync(long chatId, string input)
     {
         await _settingsState.SetStateAsync(chatId, null);
-
-        var parts = input.Split(':');
-        if (parts.Length != 2 ||
-            !int.TryParse(parts[0], out var hour) ||
-            !int.TryParse(parts[1], out var minute) ||
-            hour < 0 || hour > 23 || minute < 0 || minute > 59)
+        if (!TimeOnly.TryParseExact(input, "H:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
         {
             await _bot.SendMessage(chatId, "❌ Неверный формат. Используйте HH:MM (например: 09:00)");
             return;
@@ -124,15 +129,20 @@ public class SettingsHandler
 
         var user = await _userService.GetUserWithSettingsAsync(chatId);
 
-        if (user?.Settings != null)
+        if (user?.Settings is null)
         {
-            user.Settings.DigestHour = hour;
-            user.Settings.DigestMinute = minute;
-            await _userService.UpdateUserAsync(user);
-
-            await _bot.SendMessage(chatId, $"✅ Время рассылки установлено: {hour:D2}:{minute:D2}");
-            await SendKeyboardAsync(chatId, user.Settings);
+            _logger.LogWarning("Settings not found for chat {ChatId} (user exists: {UserExists})",
+                chatId, user is not null);
+            await _bot.SendMessage(chatId, "❌ Не нашёл ваши настройки. Отправьте /start и попробуйте снова");
+            return;
         }
+
+        user.Settings.DigestHour = time.Hour;
+        user.Settings.DigestMinute = time.Minute;
+        await _userService.UpdateUserAsync(user);
+
+        await _bot.SendMessage(chatId, $"✅ Время рассылки установлено: {time.Hour:D2}:{time.Minute:D2}");
+        await SendKeyboardAsync(chatId, user.Settings);
     }
 
     public async Task HandleCountInputAsync(long chatId, string input)
@@ -147,13 +157,18 @@ public class SettingsHandler
 
         var user = await _userService.GetUserWithSettingsAsync(chatId);
 
-        if (user?.Settings != null)
+        if (user?.Settings is null)
         {
-            user.Settings.ArticlesPerDigest = count;
-            await _userService.UpdateUserAsync(user);
-
-            await _bot.SendMessage(chatId, $"✅ Количество статей установлено: {count}");
-            await SendKeyboardAsync(chatId, user.Settings);
+            _logger.LogWarning("Settings not found for chat {ChatId} (user exists: {UserExists})",
+                chatId, user is not null);
+            await _bot.SendMessage(chatId, "❌ Не нашёл ваши настройки. Отправьте /start и попробуйте снова");
+            return;
         }
+
+        user.Settings.ArticlesPerDigest = count;
+        await _userService.UpdateUserAsync(user);
+
+        await _bot.SendMessage(chatId, $"✅ Количество статей установлено: {count}");
+        await SendKeyboardAsync(chatId, user.Settings);
     }
 }
